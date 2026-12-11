@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Memory Phenakistoscope</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #000000;
+      overflow: hidden;
+      font-family: monospace;
+    }
+    canvas {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <script>
+// MEMORY PHENAKISTOSCOPE (All-in-One Standalone HTML Edition)
+// Place your 6 images inside a folder named "discs/" next to this index.html file:
+//   discs/disc1.png ... discs/disc6.png
+
+const DISC_FILES = [
+  'discs/disc1.png',
+  'discs/disc2.png',
+  'discs/disc3.png',
+  'discs/disc4.png',
+  'discs/disc5.png',
+  'discs/disc6.png'
+];
+
+const MAX_DISCS = 6;
+const HEADER = 132;
+const MAX_TICKS_PER_FRAME = 10;
+const STAMP_ALPHA = 0.25;
+const HISTORY_LEN = 240;
+
+let hardcodedDiscs = [];
+let placeholders = [];
+let useHardcoded = true;
+let loadedCount = 0;
+
+let mem, tmp, probe;
+let retain = 1;
+
+let baseAngle = 0;
+let shownAngle = 0;
+let tickAcc = 0;
+let pulseIndex = 0;
+let moments = 0;
+let simTime = 0;
+let frameLocked = true;
+let meter = 0;
+let history = [];
+let notice = '';
+let noticeUntil = 0;
+
+// UI Elements
+let forgetBtn, rememberBtn, lockBtn, soundBtn, recordBtn, resetAllBtn, layoutSelect;
+let speedSlider, framesSlider, repeatSlider;
+let lifeSlider, distortSlider, phaseSlider, musicSlider;
+let recLabelX = 520;
+
+// Web Audio Generative Music Engine
+let audioCtx = null;
+let audioEnabled = false;
+let masterGain = null;
+let audioDest = null;
+let droneOsc1 = null;
+let droneOsc2 = null;
+let droneFilter = null;
+let delayNode = null;
+let delayFeedback = null;
+
+// Video + Audio Recorder State
+let exportCanvas = null;
+let exportCtx = null;
+let mediaRecorder = null;
+let recordedChunks = [];
+let isRecording = false;
+let recordStartTime = 0;
+
+const SCALE_NOTES = [
+  293.66, // D4
+  349.23, // F4
+  392.00, // G4
+  440.00, // A4
+  523.25, // C5
+  587.33, // D5
+  659.25, // E5
+  698.46, // F5
+  880.00  // A5
+];
+
+function setup() {
+  pixelDensity(1);
+  let cnv = createCanvas(windowWidth, windowHeight);
+  cnv.id('mainCanvas');
+  imageMode(CENTER);
+  angleMode(DEGREES);
+  textFont('monospace');
+
+  for (let i = 0; i < MAX_DISCS; i++) {
+    placeholders.push(createPlaceholderDisc(12, i));
+    hardcodedDiscs.push(null);
+  }
+
+  for (let i = 0; i < MAX_DISCS; i++) {
+    loadImage(
+      DISC_FILES[i],
+      (img) => {
+        hardcodedDiscs[i] = prepareDisc(img);
+        loadedCount++;
+      },
+      () => {
+        hardcodedDiscs[i] = placeholders[i];
+      }
+    );
+  }
+
+  mem = makeLayer();
+  tmp = makeLayer();
+  probe = createGraphics(32, 32);
+
+  buildUI();
+  layoutUI();
+  applyClarity(true);
+  updateMemoryStateButtons();
+}
+
+function makeLayer() {
+  let g = createGraphics(width, height);
+  g.angleMode(DEGREES);
+  g.imageMode(CENTER);
+  g.background(0);
+  return g;
+}
+
+function draw() {
+  let dt = min(deltaTime / 1000, 0.1);
+
+  let fragments = framesSlider.value();
+  let pulseRate = 12;
+  let tickInterval = 1.0 / pulseRate;
+  let clarityVelocity = (pulseRate * 60.0) / fragments;
+
+  let urgency;
+  if (frameLocked) {
+    urgency = clarityVelocity;
+    speedSlider.value(urgency);
+  } else {
+    urgency = speedSlider.value();
+  }
+  speedSlider.elt.disabled = frameLocked;
+
+  updateAudioContinuum(urgency);
+
+  tickAcc += dt;
+  let n = floor(tickAcc / tickInterval);
+  tickAcc -= n * max(tickInterval, 0.0001);
+  let steps = min(n, MAX_TICKS_PER_FRAME);
+
+  let degPerPulse = frameLocked ? (360.0 / fragments) : (urgency * 6.0 * tickInterval);
+  let stepDt = steps > 0 ? (n * tickInterval) / steps : 0;
+
+  for (let k = 1; k <= steps; k++) {
+    decayMemory(stepDt);
+
+    let pulsesAdvanced = n / steps;
+    baseAngle = (baseAngle + degPerPulse * pulsesAdvanced) % 36000;
+    shownAngle = baseAngle;
+    stampAll(shownAngle);
+    moments++;
+    pulseIndex++;
+
+    let stepEvery = max(1, round(fragments / 4));
+    if (pulseIndex % stepEvery === 0) {
+      triggerMemoryChime(pulseIndex / stepEvery);
+    }
+  }
+  simTime += dt;
+
+  let nostalgia = distortSlider.value();
+  if (nostalgia > 0) distortMemory(nostalgia, dt);
+
+  if (frameCount % 15 === 0) sampleMeter();
+
+  // Render Stage
+  background(0);
+  image(mem, width / 2, height / 2);
+
+  let insts = layoutInstances();
+  let pool = getPool();
+  let longing = phaseSlider.value();
+
+  blendMode(SCREEN);
+  for (let q of insts) {
+    push();
+    translate(q.x, q.y);
+    rotate(shownAngle + q.i * longing);
+    image(pool[q.i % pool.length], 0, 0, q.size, q.size);
+    pop();
+  }
+  blendMode(BLEND);
+
+  if (layoutSelect.value() !== 'PALIMPSEST') {
+    fill(255);
+    noStroke();
+    for (let q of insts) circle(q.x, q.y, 4);
+  }
+
+  // Copy clean stage (without top controls) into export canvas while recording
+  if (isRecording && exportCtx) {
+    let stageH = height - HEADER;
+    exportCtx.fillStyle = '#000000';
+    exportCtx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+    exportCtx.drawImage(
+      drawingContext.canvas,
+      0, HEADER, width, stageH,
+      0, 0, exportCanvas.width, exportCanvas.height
+    );
+  }
+
+  drawHeader(urgency, fragments);
+  drawReadout();
+}
+
+// ---------- Responsive Laptop Grid Helper ----------
+
+function getMetrics() {
+  let pad = 20;
+  let gap = 18;
+  let usableW = min(width - pad * 2, 1180);
+  let colW = (usableW - gap * 3) / 4;
+  let cols = [
+    pad,
+    pad + colW + gap,
+    pad + (colW + gap) * 2,
+    pad + (colW + gap) * 3
+  ];
+  return { pad, colW, cols };
+}
+
+// ---------- Video + Audio Recording (MP4 Export) ----------
+
+function toggleRecording() {
+  if (!isRecording) {
+    startRecording();
+  } else {
+    stopRecording();
+  }
+}
+
+function startRecording() {
+  if (!audioCtx) {
+    initAudioEngine();
+  }
+  if (audioCtx.state === 'suspended') {
+    audioCtx.resume();
+  }
+  if (!audioEnabled) {
+    audioEnabled = true;
+    soundBtn.html('SOUND: ON');
+    styleBtn(soundBtn, true);
+    let target = (musicSlider.value() / 100) * 0.45;
+    masterGain.gain.setTargetAtTime(target, audioCtx.currentTime, 0.1);
+  }
+
+  let stageH = height - HEADER;
+  let recW = width % 2 === 0 ? width : width - 1;
+  let recH = stageH % 2 === 0 ? stageH : stageH - 1;
+
+  exportCanvas = document.createElement('canvas');
+  exportCanvas.width = recW;
+  exportCanvas.height = recH;
+  exportCtx = exportCanvas.getContext('2d');
+
+  let videoStream = exportCanvas.captureStream(30);
+  let audioTracks = audioDest ? audioDest.stream.getAudioTracks() : [];
+  let combinedStream = new MediaStream([
+    ...videoStream.getVideoTracks(),
+    ...audioTracks
+  ]);
+
+  let mimeCandidates = [
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4;codecs=avc1',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm'
+  ];
+
+  let chosenMime = '';
+  for (let m of mimeCandidates) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) {
+      chosenMime = m;
+      break;
+    }
+  }
+
+  recordedChunks = [];
+  let options = chosenMime
+    ? { mimeType: chosenMime, videoBitsPerSecond: 6000000 }
+    : { videoBitsPerSecond: 6000000 };
+
+  mediaRecorder = new MediaRecorder(combinedStream, options);
+  let isMP4 = chosenMime.includes('mp4');
+
+  mediaRecorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) {
+      recordedChunks.push(e.data);
+    }
+  };
+
+  mediaRecorder.onstop = () => {
+    let ext = isMP4 ? 'mp4' : 'webm';
+    let blobType = isMP4 ? 'video/mp4' : 'video/webm';
+    let blob = new Blob(recordedChunks, { type: blobType });
+    let url = URL.createObjectURL(blob);
+
+    let a = document.createElement('a');
+    a.style.display = 'none';
+    a.href = url;
+    a.download = 'memory-phenakistoscope.' + ext;
+    document.body.appendChild(a);
+    a.click();
+
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 200);
+
+    notice = 'SAVED: memory-phenakistoscope.' + ext.toUpperCase();
+    noticeUntil = millis() + 3500;
+  };
+
+  mediaRecorder.start(200);
+  isRecording = true;
+  recordStartTime = millis();
+  recordBtn.html('STOP & SAVE');
+  recordBtn.style('background', '#ffffff');
+  recordBtn.style('color', '#000000');
+}
+
+function stopRecording() {
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    mediaRecorder.stop();
+  }
+  isRecording = false;
+  recordBtn.html('RECORD');
+  styleBtn(recordBtn, false);
+}
+
+// ---------- Active Disc Pool (FORGET vs REMEMBER) ----------
+
+function getPool() {
+  if (!useHardcoded) {
+    return placeholders;
+  }
+  let pool = [];
+  for (let i = 0; i < MAX_DISCS; i++) {
+    pool.push(hardcodedDiscs[i] || placeholders[i]);
+  }
+  return pool;
+}
+
+function triggerForget() {
+  useHardcoded = false;
+  updateMemoryStateButtons();
+  restartMemory();
+  notice = 'FORGOTTEN — REVERTED TO DEFAULT OUTLINES';
+  noticeUntil = millis() + 2500;
+}
+
+function triggerRemember() {
+  useHardcoded = true;
+  updateMemoryStateButtons();
+  restartMemory();
+  notice = 'REMEMBERED — RESTORED 6 MEMORIES';
+  noticeUntil = millis() + 2500;
+}
+
+function updateMemoryStateButtons() {
+  if (forgetBtn) styleBtn(forgetBtn, !useHardcoded);
+  if (rememberBtn) styleBtn(rememberBtn, useHardcoded);
+}
+
+// ---------- Generative Music Engine (Web Audio) ----------
+
+function toggleAudio() {
+  if (!audioCtx) {
+    initAudioEngine();
+  }
+  if (audioCtx.state === 'suspended') {
+    audioCtx.resume();
+  }
+  audioEnabled = !audioEnabled;
+  soundBtn.html(audioEnabled ? 'SOUND: ON' : 'SOUND: OFF');
+  styleBtn(soundBtn, audioEnabled);
+
+  if (masterGain) {
+    let target = audioEnabled ? (musicSlider.value() / 100) * 0.45 : 0;
+    masterGain.gain.setTargetAtTime(target, audioCtx.currentTime, 0.25);
+  }
+}
+
+function initAudioEngine() {
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  audioCtx = new AudioContext();
+
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = 0;
+
+  audioDest = audioCtx.createMediaStreamDestination();
+
+  delayNode = audioCtx.createDelay(2.0);
+  delayNode.delayTime.value = 0.42;
+
+  delayFeedback = audioCtx.createGain();
+  delayFeedback.gain.value = 0.35;
+
+  let delayFilter = audioCtx.createBiquadFilter();
+  delayFilter.type = 'lowpass';
+  delayFilter.frequency.value = 1100;
+
+  delayNode.connect(delayFilter);
+  delayFilter.connect(delayFeedback);
+  delayFeedback.connect(delayNode);
+  delayFilter.connect(masterGain);
+
+  masterGain.connect(audioCtx.destination);
+  masterGain.connect(audioDest);
+
+  droneFilter = audioCtx.createBiquadFilter();
+  droneFilter.type = 'lowpass';
+  droneFilter.frequency.value = 260;
+
+  let droneGain = audioCtx.createGain();
+  droneGain.gain.value = 0.22;
+
+  droneOsc1 = audioCtx.createOscillator();
+  droneOsc1.type = 'sine';
+  droneOsc1.frequency.value = 73.42;
+
+  droneOsc2 = audioCtx.createOscillator();
+  droneOsc2.type = 'triangle';
+  droneOsc2.frequency.value = 110.00;
+
+  droneOsc1.connect(droneFilter);
+  droneOsc2.connect(droneFilter);
+  droneFilter.connect(droneGain);
+  droneGain.connect(masterGain);
+
+  droneOsc1.start();
+  droneOsc2.start();
+}
+
+function updateAudioContinuum(urgency) {
+  if (!audioCtx || !audioEnabled) return;
+
+  let now = audioCtx.currentTime;
+  let vol = (musicSlider.value() / 100) * 0.45;
+  masterGain.gain.setTargetAtTime(vol, now, 0.15);
+
+  let lingerNorm = lifeSlider.value() / 100;
+  let fb = map(lingerNorm, 0, 1, 0.10, 0.76);
+  delayFeedback.gain.setTargetAtTime(fb, now, 0.2);
+
+  let nostalgia = distortSlider.value() / 100;
+  let warble = sin(millis() * 0.12) * nostalgia * 3.5;
+  droneOsc1.frequency.setTargetAtTime(73.42 + warble * 0.3, now, 0.1);
+  droneOsc2.frequency.setTargetAtTime(110.00 - warble * 0.5, now, 0.1);
+
+  let cutoff = useHardcoded ? map(urgency, 0, 120, 180, 480) : 150;
+  droneFilter.frequency.setTargetAtTime(cutoff, now, 0.2);
+}
+
+function triggerMemoryChime(stepNum) {
+  if (!audioCtx || !audioEnabled || musicSlider.value() === 0) return;
+
+  let now = audioCtx.currentTime;
+  let echoes = repeatSlider.value();
+  let longing = phaseSlider.value();
+  let nostalgia = distortSlider.value() / 100;
+
+  let voices = min(echoes, 4);
+  let spreadSec = map(longing, 0, 180, 0, 0.22);
+
+  for (let v = 0; v < voices; v++) {
+    let startTime = now + v * spreadSec;
+    let noteIdx = (floor(stepNum) + v * 2) % SCALE_NOTES.length;
+    let freq = SCALE_NOTES[noteIdx];
+
+    if (nostalgia > 0) {
+      freq *= 1 + sin(millis() * 0.2 + v) * nostalgia * 0.018;
+    }
+
+    let osc = audioCtx.createOscillator();
+    let env = audioCtx.createGain();
+
+    osc.type = frameLocked ? 'sine' : 'triangle';
+    osc.frequency.setValueAtTime(freq, startTime);
+
+    let peak = (0.11 / sqrt(voices)) * (useHardcoded ? 1.0 : 0.65);
+    let decay = map(lifeSlider.value(), 0, 100, 0.35, 1.4);
+
+    env.gain.setValueAtTime(0.0001, startTime);
+    env.gain.linearRampToValueAtTime(peak, startTime + 0.02);
+    env.gain.exponentialRampToValueAtTime(0.0001, startTime + decay);
+
+    osc.connect(env);
+    env.connect(masterGain);
+    env.connect(delayNode);
+
+    osc.start(startTime);
+    osc.stop(startTime + decay + 0.05);
+  }
+}
+
+// ---------- Spatial Gathering ----------
+
+function layoutInstances() {
+  let total = repeatSlider.value();
+  let gathering = layoutSelect.value();
+  let cx = width / 2;
+  let stageH = height - HEADER;
+  let cy = HEADER + stageH / 2;
+  let out = [];
+
+  for (let i = 0; i < total; i++) {
+    let x, y, size;
+    if (gathering === 'CONSTELLATION') {
+      let cols = total <= 2 ? total : total <= 6 ? 3 : 4;
+      let rows = ceil(total / cols);
+      let cellW = (width - 80) / cols;
+      let cellH = (stageH - 40) / rows;
+      size = min(cellW, cellH) * 0.82;
+      x = 40 + cellW * ((i % cols) + 0.5);
+      y = HEADER + 14 + cellH * (floor(i / cols) + 0.5);
+    } else if (gathering === 'ORBIT') {
+      let ringR = min(width, stageH) * 0.29;
+      let theta = (360 / total) * i - 90;
+      x = cx + cos(theta) * ringR;
+      y = cy + sin(theta) * ringR;
+      size = min(width, stageH) * (total <= 3 ? 0.36 : 0.25);
+    } else {
+      x = cx;
+      y = cy;
+      let maxS = min(width, stageH) * 0.80;
+      size = map(i, 0, total, maxS, maxS * 0.25);
+    }
+    out.push({ i: i, x: x, y: y, size: size });
+  }
+  return out;
+}
+
+// ---------- Persistent Memory Layer ----------
+
+function halfLife() {
+  let v = lifeSlider.value();
+  if (v >= 100) return Infinity;
+  return 0.1 * pow(600, v / 99);
+}
+
+function decayMemory(dtStep) {
+  let h = halfLife();
+  if (!isFinite(h) || dtStep <= 0) return;
+  retain *= pow(0.5, dtStep / h);
+  let loss = 1 - retain;
+  if (loss >= 0.04) {
+    mem.noStroke();
+    mem.fill(0, loss * 255);
+    mem.rect(0, 0, width, height);
+    retain = 1;
+  }
+}
+
+function stampAll(base) {
+  let insts = layoutInstances();
+  let pool = getPool();
+  let longing = phaseSlider.value();
+  let ctx = mem.drawingContext;
+
+  mem.blendMode(SCREEN);
+  ctx.globalAlpha = STAMP_ALPHA;
+  for (let q of insts) {
+    mem.push();
+    mem.translate(q.x, q.y);
+    mem.rotate(base + q.i * longing);
+    mem.image(pool[q.i % pool.length], 0, 0, q.size, q.size);
+    mem.pop();
+  }
+  ctx.globalAlpha = 1;
+  mem.blendMode(BLEND);
+}
+
+function distortMemory(nostalgia, dt) {
+  let rot = nostalgia * 0.04 * dt;
+  let sc = max(0.5, 1 - nostalgia * 0.0004 * dt);
+  let cx = width / 2;
+  let cy = HEADER + (height - HEADER) / 2;
+
+  tmp.background(0);
+  tmp.push();
+  tmp.translate(cx, cy);
+  tmp.rotate(rot);
+  tmp.scale(sc);
+  tmp.image(mem, width / 2 - cx, height / 2 - cy, width, height);
+  tmp.pop();
+
+  mem.image(tmp, width / 2, height / 2, width, height);
+}
+
+function sampleMeter() {
+  probe.background(0);
+  probe.image(mem, 0, 0, 32, 32);
+  probe.loadPixels();
+  let sum = 0;
+  for (let i = 0; i < probe.pixels.length; i += 4) sum += probe.pixels[i];
+  meter = sum / (32 * 32 * 255);
+  history.push(meter);
+  if (history.length > HISTORY_LEN) history.shift();
+}
+
+function restartMemory() {
+  mem.background(0);
+  tmp.background(0);
+  retain = 1;
+  baseAngle = 0;
+  shownAngle = 0;
+  tickAcc = 0;
+  pulseIndex = 0;
+  moments = 0;
+  simTime = 0;
+  meter = 0;
+  history = [];
+}
+
+function applyClarity(state) {
+  frameLocked = state;
+  styleBtn(lockBtn, frameLocked);
+  if (frameLocked) {
+    baseAngle = 0;
+    shownAngle = 0;
+  }
+}
+
+function resetAllParameters() {
+  useHardcoded = true;
+  updateMemoryStateButtons();
+  restartMemory();
+
+  framesSlider.value(12);
+  layoutSelect.value('CONSTELLATION');
+  repeatSlider.value(6);
+  lifeSlider.value(50);
+  distortSlider.value(0);
+  phaseSlider.value(0);
+  musicSlider.value(65);
+  applyClarity(true);
+}
+
+// ---------- Disc Image Preparation ----------
+
+function prepareDisc(img) {
+  let s = min(img.width, img.height);
+  let out = min(s, 800);
+  let k = out / s;
+
+  let pg = createGraphics(out, out);
+  pg.imageMode(CENTER);
+  pg.image(img, out / 2, out / 2, img.width * k, img.height * k);
+
+  pg.loadPixels();
+  let sum = 0, count = 0;
+  for (let i = 0; i < pg.pixels.length; i += 16) {
+    sum += (pg.pixels[i] + pg.pixels[i + 1] + pg.pixels[i + 2]) / 3;
+    count++;
+  }
+  if (sum / count > 128) {
+    for (let i = 0; i < pg.pixels.length; i += 4) {
+      pg.pixels[i] = 255 - pg.pixels[i];
+      pg.pixels[i + 1] = 255 - pg.pixels[i + 1];
+      pg.pixels[i + 2] = 255 - pg.pixels[i + 2];
+    }
+  }
+  pg.updatePixels();
+
+  let maskG = createGraphics(out, out);
+  maskG.fill(255);
+  maskG.noStroke();
+  maskG.circle(out / 2, out / 2, out * 0.98);
+
+  let result = pg.get();
+  result.mask(maskG.get());
+  pg.remove();
+  maskG.remove();
+  return result;
+}
+
+function createPlaceholderDisc(frames, variant) {
+  let s = 400;
+  let pg = createGraphics(s, s);
+  pg.angleMode(DEGREES);
+  pg.translate(s / 2, s / 2);
+  pg.noFill();
+  pg.stroke(255, 160);
+  pg.strokeWeight(2);
+  pg.circle(0, 0, s * 0.94);
+
+  for (let i = 0; i < frames; i++) {
+    let a = (360 / frames) * i;
+    let progress = ((i + variant * 2) % frames) / frames;
+    pg.push();
+    pg.rotate(a);
+    pg.stroke(255, 160);
+    pg.line(s * 0.42, 0, s * 0.46, 0);
+    let r = lerp(s * 0.14, s * 0.35, progress);
+    pg.noStroke();
+    pg.fill(255);
+    pg.circle(r, 0, 8 + sin(progress * 180) * 12);
+    pg.pop();
+  }
+  return pg;
+}
+
+// ---------- Poetic HUD & Telemetry ----------
+
+function drawHeader(urgency, fragments) {
+  let m = getMetrics();
+  let c = m.cols;
+
+  noStroke();
+  fill(0);
+  rect(0, 0, width, HEADER);
+  stroke(255, 60);
+  line(0, HEADER, width, HEADER);
+  noStroke();
+
+  fill(255);
+  textSize(10.5);
+  textAlign(LEFT, CENTER);
+
+  if (isRecording) {
+    let recSec = (millis() - recordStartTime) / 1000;
+    text('● REC ' + fmtTime(recSec), recLabelX, 20);
+  }
+
+  // Row 1 Labels (The Present)
+  let urgencyTxt = frameLocked ? 'IN FOCUS' : round(map(urgency, 0, 120, 0, 100)) + '%';
+  text('URGENCY: ' + urgencyTxt, c[0], 48);
+  text('FRAGMENTS: ' + fragments, c[1], 48);
+  text('GATHERING', c[2], 48);
+  text('ECHOES: ' + repeatSlider.value(), c[3], 48);
+
+  // Row 2 Labels (The Past & Resonance)
+  let h = halfLife();
+  let lingerTxt = isFinite(h) ? (h < 10 ? nf(h, 1, 1) : nf(h, 2, 0)) + 'S' : 'ETERNAL';
+  text('LINGERING: ' + lingerTxt, c[0], 90);
+  text('NOSTALGIA: ' + distortSlider.value() + '%', c[1], 90);
+  text('LONGING: ' + phaseSlider.value() + '°', c[2], 90);
+  text('RESONANCE: ' + musicSlider.value() + '%', c[3], 90);
+}
+
+function drawReadout() {
+  fill(255);
+  noStroke();
+  textSize(10.5);
+  textAlign(LEFT, BOTTOM);
+
+  let lines = [
+    'ELAPSED: ' + fmtTime(simTime),
+    'STATE: ' + (frameLocked ? 'CLARITY — REMEMBERING IN FOCUS' : 'BLUR — TIME SLIPPING'),
+    'TRACES: ' + moments + ' | RETENTION: ' + nf(meter * 100, 1, 1) + '%'
+  ];
+  if (useHardcoded) {
+    lines.push('MODE: REMEMBERING (' + loadedCount + '/6 LOADED)');
+  } else {
+    lines.push('MODE: FORGOTTEN (DEFAULT OUTLINES)');
+  }
+  if (millis() < noticeUntil) lines.push(notice);
+
+  for (let i = 0; i < lines.length; i++) {
+    text(lines[i], 20, height - 14 - (lines.length - 1 - i) * 15);
+  }
+
+  let gw = 170, gh = 34;
+  let gx = width - gw - 20, gy = height - 14;
+  textAlign(RIGHT, BOTTOM);
+  text('WEIGHT OF THE PAST', width - 20, gy - gh - 5);
+  stroke(255, 60);
+  line(gx, gy, gx + gw, gy);
+  if (history.length > 1) {
+    let mx = max(0.02, max(history));
+    stroke(255);
+    noFill();
+    beginShape();
+    for (let i = 0; i < history.length; i++) {
+      vertex(gx + (i / (HISTORY_LEN - 1)) * gw, gy - (history[i] / mx) * gh);
+    }
+    endShape();
+  }
+  noStroke();
+}
+
+function fmtTime(t) {
+  let h = floor(t / 3600);
+  let m = floor((t % 3600) / 60);
+  let s = floor(t % 60);
+  return nf(h, 2) + ':' + nf(m, 2) + ':' + nf(s, 2);
+}
+
+// ---------- Responsive UI Setup ----------
+
+function buildUI() {
+  lockBtn = createButton('CLARITY');
+  styleBtn(lockBtn, true);
+  lockBtn.mousePressed(() => applyClarity(!frameLocked));
+
+  forgetBtn = createButton('FORGET');
+  styleBtn(forgetBtn, false);
+  forgetBtn.mousePressed(triggerForget);
+
+  rememberBtn = createButton('REMEMBER');
+  styleBtn(rememberBtn, true);
+  rememberBtn.mousePressed(triggerRemember);
+
+  resetAllBtn = createButton('BEGIN AGAIN');
+  styleBtn(resetAllBtn, false);
+  resetAllBtn.mousePressed(resetAllParameters);
+
+  soundBtn = createButton('SOUND: OFF');
+  styleBtn(soundBtn, false);
+  soundBtn.mousePressed(toggleAudio);
+
+  recordBtn = createButton('RECORD');
+  styleBtn(recordBtn, false);
+  recordBtn.mousePressed(toggleRecording);
+
+  // Sliders & Dropdown
+  speedSlider = makeSlider(0, 120, 60, 0.5);
+  framesSlider = makeSlider(6, 24, 12, 1);
+
+  layoutSelect = createSelect();
+  layoutSelect.option('CONSTELLATION');
+  layoutSelect.option('ORBIT');
+  layoutSelect.option('PALIMPSEST');
+  layoutSelect.style('background', '#000000');
+  layoutSelect.style('color', '#ffffff');
+  layoutSelect.style('border', '1px solid #ffffff');
+  layoutSelect.style('font-family', 'monospace');
+  layoutSelect.style('font-size', '10.5px');
+  layoutSelect.style('padding', '2px 6px');
+
+  repeatSlider = makeSlider(1, 12, 6, 1);
+
+  lifeSlider = makeSlider(0, 100, 50, 1);
+  distortSlider = makeSlider(0, 100, 0, 1);
+  phaseSlider = makeSlider(0, 180, 0, 5);
+  musicSlider = makeSlider(0, 100, 65, 1);
+}
+
+function layoutUI() {
+  let m = getMetrics();
+  let c = m.cols;
+  let sliderW = max(110, m.colW - 10);
+
+  // Top Action Bar
+  let x = m.pad;
+  let btns = [
+    { el: lockBtn, w: 72 },
+    { el: forgetBtn, w: 66 },
+    { el: rememberBtn, w: 80 },
+    { el: resetAllBtn, w: 98 },
+    { el: soundBtn, w: 88 },
+    { el: recordBtn, w: 86 }
+  ];
+  for (let b of btns) {
+    b.el.position(x, 10);
+    x += b.w;
+  }
+  recLabelX = x + 6;
+
+  // Row 1 Controls
+  speedSlider.position(c[0], 60);
+  speedSlider.style('width', sliderW + 'px');
+
+  framesSlider.position(c[1], 60);
+  framesSlider.style('width', sliderW + 'px');
+
+  layoutSelect.position(c[2], 58);
+  layoutSelect.style('width', sliderW + 'px');
+
+  repeatSlider.position(c[3], 60);
+  repeatSlider.style('width', sliderW + 'px');
+
+  // Row 2 Controls
+  lifeSlider.position(c[0], 102);
+  lifeSlider.style('width', sliderW + 'px');
+
+  distortSlider.position(c[1], 102);
+  distortSlider.style('width', sliderW + 'px');
+
+  phaseSlider.position(c[2], 102);
+  phaseSlider.style('width', sliderW + 'px');
+
+  musicSlider.position(c[3], 102);
+  musicSlider.style('width', sliderW + 'px');
+}
+
+function makeSlider(minVal, maxVal, defVal, step) {
+  let s = createSlider(minVal, maxVal, defVal, step);
+  s.style('accent-color', '#ffffff');
+  return s;
+}
+
+function styleBtn(btn, active) {
+  btn.style('background', active ? '#ffffff' : '#000000');
+  btn.style('color', active ? '#000000' : '#ffffff');
+  btn.style('border', '1px solid #ffffff');
+  btn.style('font-family', 'monospace');
+  btn.style('font-size', '10.5px');
+  btn.style('padding', '3px 7px');
+  btn.style('cursor', 'pointer');
+}
+
+function windowResized() {
+  if (isRecording) stopRecording();
+  resizeCanvas(windowWidth, windowHeight);
+  layoutUI();
+  mem.remove();
+  tmp.remove();
+  mem = makeLayer();
+  tmp = makeLayer();
+  retain = 1;
+}
+  </script>
+</body>
+</html>
