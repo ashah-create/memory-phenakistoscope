@@ -25,9 +25,8 @@
 </head>
 <body>
   <script>
-// MEMORY PHENAKISTOSCOPE (All-in-One Standalone HTML Edition)
-// Place your 6 images inside a folder named "discs/" next to this index.html file:
-//   discs/disc1.png ... discs/disc6.png
+// MEMORY PHENAKISTOSCOPE (HiDPI / Retina Crisp + Root-Level 6-Disc + MP4 Export Edition)
+// Configured for root-level disc1.png through disc6.png
 
 const DISC_FILES = [
   'disc1.png',
@@ -102,12 +101,13 @@ const SCALE_NOTES = [
 ];
 
 function setup() {
-  pixelDensity(1);
+  pixelDensity(min(window.devicePixelRatio || 1, 2));
   let cnv = createCanvas(windowWidth, windowHeight);
   cnv.id('mainCanvas');
   imageMode(CENTER);
   angleMode(DEGREES);
   textFont('monospace');
+  smooth();
 
   for (let i = 0; i < MAX_DISCS; i++) {
     placeholders.push(createPlaceholderDisc(12, i));
@@ -139,8 +139,10 @@ function setup() {
 
 function makeLayer() {
   let g = createGraphics(width, height);
+  g.pixelDensity(pixelDensity());
   g.angleMode(DEGREES);
   g.imageMode(CENTER);
+  g.smooth();
   g.background(0);
   return g;
 }
@@ -218,14 +220,15 @@ function draw() {
     for (let q of insts) circle(q.x, q.y, 4);
   }
 
-  // Copy clean stage (without top controls) into export canvas while recording
+  // Copy clean stage (accounting for HiDPI pixelDensity) into export canvas while recording
   if (isRecording && exportCtx) {
+    let pd = pixelDensity();
     let stageH = height - HEADER;
     exportCtx.fillStyle = '#000000';
     exportCtx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
     exportCtx.drawImage(
       drawingContext.canvas,
-      0, HEADER, width, stageH,
+      0, HEADER * pd, width * pd, stageH * pd,
       0, 0, exportCanvas.width, exportCanvas.height
     );
   }
@@ -275,9 +278,12 @@ function startRecording() {
     masterGain.gain.setTargetAtTime(target, audioCtx.currentTime, 0.1);
   }
 
+  let pd = pixelDensity();
   let stageH = height - HEADER;
-  let recW = width % 2 === 0 ? width : width - 1;
-  let recH = stageH % 2 === 0 ? stageH : stageH - 1;
+  let rawW = round(width * pd);
+  let rawH = round(stageH * pd);
+  let recW = rawW % 2 === 0 ? rawW : rawW - 1;
+  let recH = rawH % 2 === 0 ? rawH : rawH - 1;
 
   exportCanvas = document.createElement('canvas');
   exportCanvas.width = recW;
@@ -309,8 +315,8 @@ function startRecording() {
 
   recordedChunks = [];
   let options = chosenMime
-    ? { mimeType: chosenMime, videoBitsPerSecond: 6000000 }
-    : { videoBitsPerSecond: 6000000 };
+    ? { mimeType: chosenMime, videoBitsPerSecond: 8000000 }
+    : { videoBitsPerSecond: 8000000 };
 
   mediaRecorder = new MediaRecorder(combinedStream, options);
   let isMP4 = chosenMime.includes('mp4');
@@ -673,11 +679,13 @@ function resetAllParameters() {
 
 function prepareDisc(img) {
   let s = min(img.width, img.height);
-  let out = min(s, 800);
+  let out = min(s, 1200);
   let k = out / s;
 
   let pg = createGraphics(out, out);
+  pg.pixelDensity(1);
   pg.imageMode(CENTER);
+  pg.smooth();
   pg.image(img, out / 2, out / 2, img.width * k, img.height * k);
 
   pg.loadPixels();
@@ -696,6 +704,7 @@ function prepareDisc(img) {
   pg.updatePixels();
 
   let maskG = createGraphics(out, out);
+  maskG.pixelDensity(1);
   maskG.fill(255);
   maskG.noStroke();
   maskG.circle(out / 2, out / 2, out * 0.98);
@@ -708,13 +717,15 @@ function prepareDisc(img) {
 }
 
 function createPlaceholderDisc(frames, variant) {
-  let s = 400;
+  let s = 800;
   let pg = createGraphics(s, s);
+  pg.pixelDensity(1);
   pg.angleMode(DEGREES);
+  pg.smooth();
   pg.translate(s / 2, s / 2);
   pg.noFill();
   pg.stroke(255, 160);
-  pg.strokeWeight(2);
+  pg.strokeWeight(3);
   pg.circle(0, 0, s * 0.94);
 
   for (let i = 0; i < frames; i++) {
@@ -727,7 +738,7 @@ function createPlaceholderDisc(frames, variant) {
     let r = lerp(s * 0.14, s * 0.35, progress);
     pg.noStroke();
     pg.fill(255);
-    pg.circle(r, 0, 8 + sin(progress * 180) * 12);
+    pg.circle(r, 0, 14 + sin(progress * 180) * 20);
     pg.pop();
   }
   return pg;
